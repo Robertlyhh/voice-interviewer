@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    #log p { margin: 0.5rem 0; padding: 0.5rem 0.75rem; border-radius: 0.5rem; }
+    .agent { background: #eef2f7; }
+    .participant { background: #e8f5e9; text-align: right; }
+    .note { color: #8a1c1c; }
+    .small { color: #555; font-size: 0.85rem; }
+    textarea { width: 100%; box-sizing: border-box; }
+    #talk { padding: 0.6rem 1.2rem; touch-action: none; user-select: none; }
+  </style>
+</head>
+<body>
+  <h1 id="study-title">Interview</h1>
+
+  <form id="start">
+    <p>This is a short interview, about five minutes, with <span id="question-count">a few questions</span>.
+      Your first name and your answers are saved for this project. You can stop at any time.</p>
+    <p>If you use the microphone, your browser turns your voice into text. Some browsers send the
+      audio to their speech service to do this. Only the text is saved.</p>
+    <label><input type="checkbox" id="consent" required> I agree</label>
+    <p><label>First name <input id="name" maxlength="50" required></label></p>
+    <button>Start</button>
+  </form>
+
+  <div id="log"></div>
+
+  <form id="answer" hidden>
+    <textarea id="text" rows="3" maxlength="2000" required></textarea>
+    <p>
+      <button type="button" id="talk">Hold to talk</button>
+      <button id="send">Send</button>
+    </p>
+    <p class="small" id="voice-mode"></p>
+  </form>
+
+  <script>
+    // The study comes from the participant link: /interview/<study id>.
+    const STUDY_ID = location.pathname.split("/").pop();
+    const log = document.getElementById("log");
+    const answerForm = document.getElementById("answer");
+    const box = document.getElementById("text");
+    const talk = document.getElementById("talk");
+    const send = document.getElementById("send");
+    let interviewId = null;
+    let nextSeq = null; // the seq of the next answer: the agent's last seq + 1
+
+    // Adds one line to the conversation. textContent, never innerHTML: text is shown, not run.
+    function say(text, className) {
+      const p = document.createElement("p");
+      p.className = className;
+      p.textContent = text;
+      log.append(p);
+    }
+
+    async function post(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body ?? {}),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "request failed");
+      return json;
+    }
+
+    // Sends one stage time to the server. A lost timing must not stop the interview.
+    function postTiming(seq, kind, latencyMs, extra) {
+      post(`/interviews/${interviewId}/timings`, { seq, kind, latency_ms: Math.round(latencyMs), ...extra })
+        .catch(() => {});
+    }
+
+    // ---- Speech out: the browser's own voice ----
+
+    // Speaks one agent line. For a reply to an answer, reports how long the voice took to start.
+    function speak(text, answerSeq) {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "en-US";
+      const received = performance.now();
+      if (answerSeq) utterance.onstart = () => postTiming(answerSeq, "tts", performance.now() - received);
+      speechSynthesis.speak(utterance);
+    }
+
+    // ---- Speech in: push-to-talk ----
+
+    const Recognition = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognizer = null;
+    let releasedAt = null; // when the button was released: the end of the participant's turn
+    let onDevice = false;
+
+    // Uses on-device recognition only when the browser says it is ready for English.
+    async function checkOnDevice() {
+      try {
+        onDevice = (await Recognition()?.available?.({ langs: ["en-US"], processLocally: true })) === "available";
+      } catch {
+        onDevice = false;
+      }
+      document.getElementById("voice-mode").textContent = !Recognition()
+        ? "Voice needs Chrome or Edge. You can type your answers."
+        : onDevice
+          ? "Voice is turned into text on this device."
+          : "Voice is turned into text by your browser's speech service.";
+    }
+    checkOnDevice();
+
+    function startTalking() {
+      speechSynthesis.cancel(); // pressing the button stops the reply being spoken
+      const SpeechRecognition = Recognition();
+      if (!SpeechRecognition) return say("Voice needs Chrome or Edge. Type your answer instead.", "note");
+      recognizer = new SpeechRecognition();
+      recognizer.lang = "en-US";
+      recognizer.continuous = true; // keep listening through pauses: only the release ends the turn
+      recognizer.interimResults = true; // show the words while they are recognised
+      recognizer.processLocally = onDevice;
+      releasedAt = null;
+      box.value = "";
+      recognizer.onresult = (event) => {
+        box.value = Array.from(event.results, (result) => result[0].transcript).join("");
+      };
+      recognizer.onerror = (event) => say(`Voice error: ${event.error}. You can type your answer instead.`, "note");
+      recognizer.onend = () => {
+        if (releasedAt === null) return; // stopped before the release (an error): nothing to send
+        const sttMs = performance.now() - releasedAt; // release to final transcript
+        if (box.value.trim()) sendAnswer({ sttMs, onDevice });
+      };
+      recognizer.start();
+      talk.textContent = "Listening... release to send";
+    }
+
+    function stopTalking() {
+      if (!recognizer || releasedAt !== null) return;
+      releasedAt = performance.now();
+      recognizer.stop(); // the final result arrives, then the end event sends the answer
+      talk.textContent = "Hold to talk";
+    }
+
+    talk.addEventListener("pointerdown", startTalking);
+    talk.addEventListener("pointerup", stopTalking);
+    talk.addEventListener("pointerleave", stopTalking);
+
+    // ---- The interview ----
+
+    // Shows the study's title and number of questions. The server checked the study exists.
+    fetch(`/studies/${STUDY_ID}`)
+      .then((res) => res.json())
+      .then((study) => {
+        document.title = study.title;
+        document.getElementById("study-title").textContent = study.title;
+        const n = study.question_count;
+        document.getElementById("question-count").textContent = n === 1 ? "one question" : `${n} questions`;
+      })
+      .catch(() => {}); // the generic heading stays
+
+    document.getElementById("start").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        const interview = await post("/interviews", {
+          study_id: STUDY_ID,
+          first_name: document.getElementById("name").value,
+          consent: document.getElementById("consent").checked,
+        });
+        interviewId = interview.id;
+        const first = await post(`/interviews/${interviewId}/first-question`);
+        event.target.hidden = true;
+        say(first.text, "agent");
+        speak(first.text);
+        nextSeq = first.seq + 1;
+        answerForm.hidden = false;
+      } catch (err) {
+        say(err.message, "note");
+      }
+    });
+
+    // Sends the text in the box. `spoken` holds the speech-to-text time when the answer was spoken.
+    async function sendAnswer(spoken) {
+      const seq = nextSeq;
+      const text = box.value;
+      talk.disabled = send.disabled = true;
+      try {
+        // Sending the same seq and text again is safe: the server returns the saved reply.
+        const result = await post(`/interviews/${interviewId}/answers`, { seq, text });
+        say(text.trim(), "participant");
+        say(result.agent.text, "agent");
+        box.value = "";
+        nextSeq = result.agent.seq + 1;
+        if (spoken) postTiming(seq, "stt", spoken.sttMs, { on_device: spoken.onDevice });
+        speak(result.agent.text, seq);
+        if (result.status !== "live") answerForm.hidden = true;
+      } catch (err) {
+        say(err.message + " Your answer is still in the box: press Send again without changing it.", "note");
+      } finally {
+        talk.disabled = send.disabled = false;
+      }
+    }
+
+    answerForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      sendAnswer(null);
+    });
+  </script>
+</body>
+</html>

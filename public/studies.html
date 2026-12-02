@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Studies</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    label { display: block; margin: 0.75rem 0 0.25rem; }
+    input, textarea { width: 100%; box-sizing: border-box; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #ddd; vertical-align: top; }
+    .note { color: #8a1c1c; }
+    .small { color: #555; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Studies</h1>
+  <p class="small">For the researcher. This page runs on this computer only.</p>
+
+  <h2>New study</h2>
+  <form id="new">
+    <label for="title">Title</label>
+    <input id="title" maxlength="100" required>
+    <label for="goal">Goal: what the study should learn</label>
+    <textarea id="goal" rows="2" maxlength="500" required></textarea>
+    <label for="questions">Guide questions, one per line, 1 to 5</label>
+    <textarea id="questions" rows="5" required></textarea>
+    <p><button>Create the study</button></p>
+  </form>
+  <p id="message"></p>
+
+  <h2>All studies</h2>
+  <table>
+    <thead><tr><th>Title</th><th>Questions</th><th>Interviews</th><th>Participant link</th><th>Results</th></tr></thead>
+    <tbody id="list"></tbody>
+  </table>
+
+  <script>
+    const message = document.getElementById("message");
+
+    // Shows one line under the form. textContent, never innerHTML: text is shown, not run.
+    function show(text, className) {
+      message.className = className;
+      message.textContent = text;
+    }
+
+    // Fills the table. Every value is set with textContent.
+    async function loadStudies() {
+      const { studies } = await (await fetch("/studies")).json();
+      const list = document.getElementById("list");
+      list.replaceChildren();
+      for (const study of studies) {
+        const row = list.insertRow();
+        row.insertCell().textContent = study.title;
+        row.insertCell().textContent = String(study.question_count);
+        row.insertCell().textContent = String(study.interview_count);
+        const link = document.createElement("a");
+        link.href = study.link;
+        link.textContent = location.origin + study.link;
+        row.insertCell().append(link);
+        const results = document.createElement("a");
+        results.href = study.results;
+        results.textContent = "Results";
+        row.insertCell().append(results);
+      }
+    }
+
+    document.getElementById("new").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const questions = document.getElementById("questions").value
+        .split("\n").map((line) => line.trim()).filter((line) => line !== "");
+      const res = await fetch("/studies", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: document.getElementById("title").value,
+          goal: document.getElementById("goal").value,
+          questions,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        const fields = (json.issues ?? []).map((issue) => issue.path.join(" ")).join(", ");
+        show(`Not created. Check: ${fields || json.error}.`, "note");
+        return;
+      }
+      event.target.reset();
+      show(`Created. Participant link: ${location.origin}${json.link}`, "");
+      await loadStudies();
+    });
+
+    loadStudies();
+  </script>
+</body>
+</html>

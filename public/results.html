@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Results</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #ddd; vertical-align: top; }
+    .transcript p { margin: 0.25rem 0; }
+    .agent { color: #444; }
+    .participant { font-weight: 600; }
+    .note { color: #8a1c1c; }
+    .small { color: #555; font-size: 0.85rem; }
+    blockquote { margin: 0.25rem 0 0.25rem 1rem; }
+  </style>
+</head>
+<body>
+  <p class="small"><a href="/">All studies</a></p>
+  <h1 id="title">Results</h1>
+  <p id="goal"></p>
+
+  <h2>Interviews</h2>
+  <table>
+    <thead><tr><th>First name</th><th>Status</th><th>Answers</th><th>Last turn saved</th><th></th></tr></thead>
+    <tbody id="interviews"></tbody>
+  </table>
+
+  <h2>Themes</h2>
+  <p class="small">The analysis reads the completed interviews and replaces the themes. It uses the model, so it costs a few cents.</p>
+  <p><button id="analyse">Run the analysis</button></p>
+  <p id="message"></p>
+  <div id="themes"></div>
+
+  <script>
+    // The study comes from the address: /results/<study id>.
+    const STUDY_ID = location.pathname.split("/").pop();
+    const names = new Map(); // interview id -> first name, to label each quote
+
+    // Creates an element with its text set by textContent, never innerHTML: text is shown, not run.
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    async function getJson(path) {
+      const res = await fetch(path);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "request failed");
+      return json;
+    }
+
+    async function loadStudy() {
+      const study = await getJson(`/studies/${STUDY_ID}`);
+      document.title = `Results: ${study.title}`;
+      document.getElementById("title").textContent = study.title;
+      document.getElementById("goal").textContent = `Goal: ${study.goal}`;
+    }
+
+    // One row per interview; "Show transcript" opens the transcript in a row below it.
+    async function loadInterviews() {
+      const { interviews } = await getJson(`/studies/${STUDY_ID}/interviews`);
+      const body = document.getElementById("interviews");
+      body.replaceChildren();
+      for (const interview of interviews) {
+        names.set(interview.id, interview.first_name);
+        const row = body.insertRow();
+        row.insertCell().textContent = interview.first_name;
+        row.insertCell().textContent = interview.status;
+        row.insertCell().textContent = String(interview.answer_count);
+        row.insertCell().textContent = interview.last_turn_at ? new Date(interview.last_turn_at).toLocaleString() : "no turns";
+        const button = el("button", "Show transcript");
+        button.type = "button";
+        button.addEventListener("click", () => toggleTranscript(row, interview.id, button));
+        row.insertCell().append(button);
+      }
+      if (interviews.length === 0) body.insertRow().insertCell().textContent = "No interviews yet.";
+    }
+
+    async function toggleTranscript(row, interviewId, button) {
+      const open = row.nextElementSibling?.classList.contains("transcript-row");
+      if (open) {
+        row.nextElementSibling.remove();
+        button.textContent = "Show transcript";
+        return;
+      }
+      const { turns } = await getJson(`/interviews/${interviewId}/transcript`);
+      const cell = row.parentElement.insertRow(row.rowIndex).insertCell(); // rowIndex counts the header row
+      cell.colSpan = 5;
+      cell.parentElement.classList.add("transcript-row");
+      const box = el("div", undefined, "transcript");
+      for (const turn of turns) {
+        const who = turn.speaker === "agent" ? "Interviewer" : "Answer";
+        box.append(el("p", `${who}: ${turn.text}`, turn.speaker));
+      }
+      cell.append(box);
+      button.textContent = "Hide transcript";
+    }
+
+    // Each theme with its quotes; each quote names the interview it came from.
+    async function loadThemes() {
+      const { themes } = await getJson(`/studies/${STUDY_ID}/themes`);
+      const box = document.getElementById("themes");
+      box.replaceChildren();
+      if (themes.length === 0) box.append(el("p", "No themes yet. Run the analysis once interviews are completed.", "small"));
+      for (const theme of themes) {
+        box.append(el("h3", theme.label));
+        for (const q of theme.quotes) {
+          const quote = el("blockquote", `“${q.quote}”`);
+          quote.append(el("span", ` (${names.get(q.interview_id) ?? "unknown interview"})`, "small"));
+          box.append(quote);
+        }
+      }
+    }
+
+    document.getElementById("analyse").addEventListener("click", async (event) => {
+      const button = event.target;
+      const message = document.getElementById("message");
+      button.disabled = true;
+      message.className = "";
+      message.textContent = "Analysing…";
+      try {
+        const res = await fetch(`/studies/${STUDY_ID}/analysis`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error ?? "request failed");
+        message.textContent = `Done: ${json.themes} themes and ${json.quotes} quotes from ${json.interviews} interviews. ` +
+          `${json.refused} quotes were not found word for word and were left out.`;
+        // Interviews first: one finished since the page loaded must be listed before its quotes
+        // can show its name.
+        await loadInterviews();
+        await loadThemes();
+      } catch (err) {
+        message.className = "note";
+        message.textContent = err.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    loadStudy()
+      .then(loadInterviews)
+      .then(loadThemes)
+      .catch((err) => {
+        const message = document.getElementById("message");
+        message.className = "note";
+        message.textContent = err.message;
+      });
+  </script>
+</body>
+</html>

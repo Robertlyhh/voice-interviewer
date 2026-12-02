@@ -1,0 +1,31 @@
+{
+  "name": "voice-interviewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A small voice interviewer: TypeScript, Node.js and PostgreSQL.",
+  "scripts": {
+    "migrate": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/migrate.ts",
+    "seed": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/seed.ts",
+    "start": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/server.ts",
+    "typecheck": "tsc",
+    "check": "npm run typecheck && npm run check:card1 && npm run check:card2 && npm run check:card3 && npm run check:card4 && npm run check:card5a && npm run check:card5b",
+    "check:card1": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card1.ts",
+    "check:card2": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card2.ts",
+    "check:card3": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card3.ts",
+    "check:card4": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card4.ts",
+    "check:card5a": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card5a.ts",
+    "check:card5b": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card5b.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "fastify": "^5.12.8",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.0.2"
+  }
+}

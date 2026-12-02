@@ -1,0 +1,12 @@
+node_modules/
+.env*
+
+# Private notes: never committed.
+handover/
+voice_interviewer_brief.md
+
+# Builder scratch files (one-off test scripts). Never committed.
+tmp/
+
+# The code-only copy that is pushed to GitHub (built from this repository). Never committed here.
+publish/
