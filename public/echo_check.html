@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Speaker test</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #ddd; vertical-align: top; }
+    #prompt { font-size: 1.4rem; font-weight: 600; min-height: 2.2em; }
+    .small { color: #555; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Speaker test</h1>
+  <p>Can the browser's speech recognition hear you while this page's voice is talking, without hearing
+    the voice itself? Interruption by voice (Card 8b-2) needs both. Two setups are tested: the recognizer's
+    own microphone, and a microphone track with echo cancellation "all". Each runs three parts: the voice
+    alone, you alone, and you over the voice. The whole test runs twice, the second time in reverse order.</p>
+  <p><b>Use your speakers, not headphones,</b> at the volume you would use for an interview. When the page
+    says "Read aloud now", read the phrase at once, at your normal volume; otherwise stay quiet. The voice
+    says its sentence twice. It takes about three minutes. Nothing is saved: the counts are shown here only.</p>
+  <p><button id="run">Run the test</button></p>
+  <p id="prompt"></p>
+  <table>
+    <thead><tr><th>Run</th><th>Setup</th><th>Part</th><th>The voice's words heard (of 13)</th><th>Your words heard (of 8)</th><th>Other words heard (in neither text)</th><th>Notes</th></tr></thead>
+    <tbody id="results"></tbody>
+  </table>
+  <p id="verdict"></p>
+  <p class="small" id="browser"></p>
+
+  <script type="module">
+    import { TALK_OVER, talkOverPlan, wordsHeard, otherWords, qualifies, voiceFallbackMs } from "/turn_taking.js";
+
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const SETUP_NAMES = { own: "Recognizer's own microphone", all: "Track, echo cancellation \"all\"" };
+    const PART_NAMES = { voice: "The voice alone", person: "You alone", over: "You over the voice" };
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const show = (text) => (document.getElementById("prompt").textContent = text);
+    // The voice says its sentence twice, so that in "you over the voice" it outlasts the reading:
+    // the person's words that are heard were said while the voice played.
+    const VOICE_TEXT = `${TALK_OVER.sentence}. ${TALK_OVER.sentence}.`;
+
+    // The browser, shown so the result can be recorded with it. Nothing is sent anywhere.
+    const brands = navigator.userAgentData?.brands?.map((b) => `${b.brand} ${b.version}`).join(", ");
+    document.getElementById("browser").textContent = `Browser: ${brands || navigator.userAgent}`;
+
+    // Speaks the sentence; resolves when the voice ends (or after the fallback time).
+    function speak(text) {
+      return new Promise((resolve) => {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = "en-US";
+        utterance.onend = () => resolve();
+        utterance.onerror = () => resolve();
+        setTimeout(resolve, voiceFallbackMs(text));
+        speechSynthesis.speak(utterance);
+      });
+    }
+
+    // Starts a recognizer on the setup's input, and resolves once it is really capturing audio
+    // ("audiostart"), so no part is measured while a permission prompt is still open.
+    async function startRecognizer(setup) {
+      let stream = null;
+      if (setup === "all") stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: "all" } });
+      const track = stream?.getAudioTracks()[0] ?? null;
+      const recognizer = new Recognition();
+      recognizer.lang = "en-US";
+      recognizer.continuous = true;
+      recognizer.interimResults = true;
+      let transcript = "";
+      let failure = null; // an error during the part; "no-speech" only means nothing was heard
+      recognizer.onresult = (event) => {
+        transcript = Array.from(event.results, (result) => result[0].transcript).join(" ");
+      };
+      const ended = new Promise((resolve) => (recognizer.onend = resolve));
+      const ready = new Promise((resolve, reject) => {
+        recognizer.onaudiostart = resolve;
+        recognizer.onerror = (event) => {
+          if (event.error !== "no-speech") failure = event.error;
+          reject(new Error(event.error));
+        };
+        setTimeout(() => reject(new Error("the microphone did not start within 5 s")), 5000);
+      });
+      if (track) recognizer.start(track);
+      else recognizer.start();
+      try {
+        await ready;
+      } catch (err) {
+        recognizer.abort();
+        stream?.getTracks().forEach((t) => t.stop());
+        throw err;
+      }
+      return {
+        transcript: () => transcript,
+        failure: () => failure,
+        note: track ? `the track reported echo cancellation: ${String(track.getSettings().echoCancellation)}` : "",
+        async stop() {
+          recognizer.stop();
+          await Promise.race([ended, wait(3000)]);
+          stream?.getTracks().forEach((t) => t.stop());
+        },
+      };
+    }
+
+    // One part: listen, play it, wait for late words, and count both texts' words in what was heard.
+    async function runPart({ run, setup, cell }) {
+      let listening = null;
+      try {
+        if (cell !== "voice") {
+          show(`Get ready to read aloud: "${TALK_OVER.phrase}"`);
+          await wait(2000);
+        }
+        listening = await startRecognizer(setup);
+        if (cell === "voice") {
+          show("Stay quiet: the voice speaks.");
+          await speak(VOICE_TEXT);
+        } else if (cell === "person") {
+          show(`Read aloud now: "${TALK_OVER.phrase}"`);
+          await wait(6000);
+        } else {
+          show(`Read aloud now, while the voice speaks: "${TALK_OVER.phrase}"`);
+          await speak(VOICE_TEXT);
+        }
+        show("Stay quiet.");
+        await wait(1500); // the last words can arrive late
+        await listening.stop();
+        // An error would undercount what was heard, so the part does not count.
+        if (listening.failure()) throw new Error(`the recognizer stopped with an error: ${listening.failure()}`);
+        const heard = listening.transcript();
+        return {
+          run, setup, cell, note: listening.note,
+          pageWords: wordsHeard(TALK_OVER.sentence, heard),
+          personWords: wordsHeard(TALK_OVER.phrase, heard),
+          otherWords: otherWords(heard),
+        };
+      } catch (err) {
+        await listening?.stop();
+        return { run, setup, cell, pageWords: null, personWords: null, note: `not run: ${err.message}` };
+      }
+    }
+
+    function addRow(r) {
+      const row = document.getElementById("results").insertRow();
+      for (const cell of [String(r.run), SETUP_NAMES[r.setup], PART_NAMES[r.cell], r.pageWords ?? "-", r.personWords ?? "-", r.otherWords ?? "-", r.note]) {
+        row.insertCell().textContent = String(cell);
+      }
+    }
+
+    document.getElementById("run").addEventListener("click", async (event) => {
+      if (!Recognition) return show("This browser has no speech recognition (try Chrome or Edge).");
+      event.target.disabled = true;
+      document.getElementById("results").replaceChildren();
+      document.getElementById("verdict").textContent = "";
+      try {
+        // Ask for the microphone once, before any part is measured.
+        show("Allow the microphone if the browser asks.");
+        (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop());
+      } catch (err) {
+        show(`The microphone could not start: ${err.message}`);
+        event.target.disabled = false;
+        return;
+      }
+      // Start and stop each setup once: a setup that never gets ready stops the test now, not at the end.
+      for (const setup of TALK_OVER.setups) {
+        try {
+          show(`Checking the microphone: ${SETUP_NAMES[setup]}.`);
+          await (await startRecognizer(setup)).stop();
+        } catch (err) {
+          show(`The microphone did not start for ${SETUP_NAMES[setup]} (${err.message}), so the test stops here.`);
+          event.target.disabled = false;
+          return;
+        }
+      }
+      const results = [];
+      for (const part of talkOverPlan()) {
+        const result = await runPart(part);
+        results.push(result);
+        addRow(result);
+      }
+      show("Done.");
+      const passing = TALK_OVER.setups.filter((setup) => qualifies(results, setup));
+      const notRun = results.filter((r) => r.pageWords === null).length;
+      document.getElementById("verdict").textContent = passing.length
+        ? `Qualifies (at least ${TALK_OVER.minPersonWords} of your 8 words and at most ${TALK_OVER.maxPageWords} of the voice's 13, in both runs): ${passing.map((s) => SETUP_NAMES[s]).join("; ")}.`
+        : notRun
+          ? `No setup qualifies, but ${notRun} of the 12 parts did not run (see the notes): run the test again before deciding.`
+          : "No setup qualifies, so interruption by voice (8b-2) stops here.";
+      event.target.disabled = false;
+    });
+  </script>
+</body>
+</html>

@@ -102,11 +102,15 @@ async function agentStep(
       await log("error", { during: "llm_call", error: (err as Error).name, status, message }, callStarted);
       throw new AgentError("the model call failed");
     }
+    // latency_ms is the whole call. Streamed calls also give the first data from the API and the
+    // moment the reply's first word was known (null when the call was not streamed).
     await log("llm_call", {
       model: reply.model,
       stop_reason: reply.stopReason,
       input_tokens: reply.inputTokens,
       output_tokens: reply.outputTokens,
+      first_event_ms: reply.firstEventMs ?? null,
+      first_word_ms: reply.firstWordMs ?? null,
     }, callStarted);
     if (reply.stopReason === "refusal" || reply.stopReason === "max_tokens") {
       await log("error", { during: "llm_call", stop_reason: reply.stopReason }, callStarted);

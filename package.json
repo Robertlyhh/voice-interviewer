@@ -9,13 +9,18 @@
     "seed": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/seed.ts",
     "start": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/server.ts",
     "typecheck": "tsc",
-    "check": "npm run typecheck && npm run check:card1 && npm run check:card2 && npm run check:card3 && npm run check:card4 && npm run check:card5a && npm run check:card5b",
+    "check": "npm run typecheck && npm run check:card1 && npm run check:card2 && npm run check:card3 && npm run check:card4 && npm run check:card5a && npm run check:card5b && npm run check:card7a && npm run check:card8a && npm run check:card8b1",
     "check:card1": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card1.ts",
     "check:card2": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card2.ts",
     "check:card3": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card3.ts",
     "check:card4": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card4.ts",
     "check:card5a": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card5a.ts",
-    "check:card5b": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card5b.ts"
+    "check:card5b": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card5b.ts",
+    "check:card7a": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card7a.ts",
+    "bench": "node --experimental-strip-types --disable-warning=ExperimentalWarning bench/latency.ts --real",
+    "bench:fake": "node --experimental-strip-types --disable-warning=ExperimentalWarning bench/latency.ts --fake --rounds 2",
+    "check:card8a": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card8a.ts",
+    "check:card8b1": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card8b1.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

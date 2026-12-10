@@ -12,6 +12,8 @@ const page = (name: string) => readFileSync(path.join(import.meta.dirname, "..",
 const chatPage = page("index.html"); // the participant's interview page
 const studiesPage = page("studies.html"); // the researcher's page
 const resultsPage = page("results.html"); // one study's results, for the researcher
+const turnTakingScript = page("turn_taking.js"); // hands-free turn logic, shared by the page and a check
+const echoCheckPage = page("echo_check.html"); // the speaker test for interruption by voice
 
 const InterviewParams = z.object({ id: z.uuid() });
 const StudyParams = z.object({ id: z.uuid() });
@@ -45,6 +47,12 @@ const NewTiming = z.object({
   kind: z.enum(["stt", "tts"]),
   latency_ms: z.number().int().min(0).max(120_000),
   on_device: z.boolean().optional(), // stt only: whether the browser recognised speech on the device
+  // Hands-free answers only (Card 8a). Push-to-talk timings send none of these.
+  mode: z.literal("hands-free").optional(),
+  ended_by: z.enum(["silence", "button"]).optional(), // stt: what ended the turn
+  silence_ms: z.number().int().min(0).max(10_000).optional(), // stt: the silence wait used
+  max_gap_ms: z.number().int().min(0).max(120_000).optional(), // stt: the longest pause between new words
+  restarts: z.number().int().min(0).max(1000).optional(), // stt: times the recognizer stopped by itself
 });
 
 // PostgreSQL's error code when a foreign key points at a row that does not exist.
@@ -151,6 +159,14 @@ export function buildApp(
   // The researcher's page: create a study, see all studies and their participant links.
   app.get("/", async (_request, reply) => reply.type("text/html; charset=utf-8").send(studiesPage));
 
+  // The hands-free turn logic, loaded by the interview page and the speaker test.
+  app.get("/turn_taking.js", async (_request, reply) =>
+    reply.type("text/javascript; charset=utf-8").send(turnTakingScript),
+  );
+
+  // The speaker test: does the browser's recognition hear the page's own voice?
+  app.get("/echo-check", async (_request, reply) => reply.type("text/html; charset=utf-8").send(echoCheckPage));
+
   // A study's participant link: the interview page for that study.
   app.get("/interview/:id", async (request, reply) => {
     const { id } = StudyParams.parse(request.params);
@@ -247,6 +263,7 @@ export function buildApp(
 
   // A stage time measured in the browser for the answer at `seq`: stt (button released to final
   // transcript) or tts (reply received to voice started). Saved once per answer and kind.
+  // Hands-free (mode "hands-free"): stt is from the last new word to the answer being sent.
   app.post("/interviews/:id/timings", async (request, reply) => {
     const { id } = InterviewParams.parse(request.params);
     const timing = NewTiming.parse(request.body);
@@ -263,7 +280,16 @@ export function buildApp(
         id,
         answer.rows[0].id,
         timing.kind,
-        JSON.stringify({ source: "browser", on_device: timing.on_device ?? null }),
+        // JSON.stringify leaves out fields that were not sent, so a push-to-talk timing keeps its shape.
+        JSON.stringify({
+          source: "browser",
+          on_device: timing.on_device ?? null,
+          mode: timing.mode,
+          ended_by: timing.ended_by,
+          silence_ms: timing.silence_ms,
+          max_gap_ms: timing.max_gap_ms,
+          restarts: timing.restarts,
+        }),
         timing.latency_ms,
       ],
     );

@@ -23,6 +23,9 @@
       Your first name and your answers are saved for this project. You can stop at any time.</p>
     <p>If you use the microphone, your browser turns your voice into text. Some browsers send the
       audio to their speech service to do this. Only the text is saved.</p>
+    <p><label><input type="checkbox" id="hands-free"> Hands-free</label>: the microphone opens by itself
+      after each question, and your answer is sent after a few seconds of silence. While it is your turn, the
+      microphone stays on, and anything said near it may be sent as your answer.</p>
     <label><input type="checkbox" id="consent" required> I agree</label>
     <p><label>First name <input id="name" maxlength="50" required></label></p>
     <button>Start</button>
@@ -34,8 +37,10 @@
     <textarea id="text" rows="3" maxlength="2000" required></textarea>
     <p>
       <button type="button" id="talk">Hold to talk</button>
+      <button type="button" id="hands-free-button" hidden>Stop the voice</button>
       <button id="send">Send</button>
     </p>
+    <p class="small" id="hands-free-state"></p>
     <p class="small" id="voice-mode"></p>
   </form>
 
@@ -168,7 +173,7 @@
         const first = await post(`/interviews/${interviewId}/first-question`);
         event.target.hidden = true;
         say(first.text, "agent");
-        speak(first.text);
+        handsFree ? handsFreeSpeak(first.text, null, true) : speak(first.text);
         nextSeq = first.seq + 1;
         answerForm.hidden = false;
       } catch (err) {
@@ -200,7 +205,153 @@
 
     answerForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      sendAnswer(null);
+      handsFree ? handsFreeSubmit() : sendAnswer(null);
+    });
+
+    // ---- Hands-free (Card 8a, opt-in at the start) ----
+    // The voice speaks with the microphone off. When it ends, the microphone opens, and the answer is
+    // sent once something was said and no new words came for a short silence (public/turn_taking.js).
+    // Push-to-talk above is unchanged; only the two event handlers above choose between the modes.
+
+    let handsFree = false;
+    let turnTaking = null; // public/turn_taking.js, loaded when hands-free starts
+    let turn = null; // the current turn
+    let hfRecognizer = null;
+    let hfEarlier = ""; // words from sessions of this turn that the recognizer ended by itself
+    let hfTick = null;
+    let hfVoiceTimer = null;
+    let hfOpenMicrophone = null; // opens the microphone once, when the current voice ends
+    const hfButton = document.getElementById("hands-free-button");
+    const hfState = document.getElementById("hands-free-state");
+    const FATAL_ERRORS = ["not-allowed", "service-not-allowed", "audio-capture", "network", "language-not-supported"];
+
+    document.getElementById("hands-free").addEventListener("change", (event) => {
+      handsFree = event.target.checked;
+    });
+
+    // Speaks an agent line with the microphone off; then listens, unless the interview has ended.
+    async function handsFreeSpeak(text, answerSeq, thenListen) {
+      turnTaking ??= await import("/turn_taking.js");
+      talk.hidden = true;
+      hfButton.hidden = !thenListen;
+      hfButton.textContent = "Stop the voice";
+      hfState.textContent = thenListen ? "Speaking. The microphone opens when the voice ends." : "";
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "en-US";
+      const received = performance.now();
+      if (answerSeq) {
+        utterance.onstart = () => postTiming(answerSeq, "tts", performance.now() - received, { mode: "hands-free" });
+      }
+      let opened = false;
+      hfOpenMicrophone = () => {
+        if (opened || !thenListen) return;
+        opened = true;
+        clearTimeout(hfVoiceTimer);
+        listen();
+      };
+      utterance.onend = hfOpenMicrophone;
+      utterance.onerror = hfOpenMicrophone;
+      // If the voice's end event never comes, the microphone opens anyway.
+      clearTimeout(hfVoiceTimer);
+      hfVoiceTimer = setTimeout(hfOpenMicrophone, turnTaking.voiceFallbackMs(text));
+      speechSynthesis.speak(utterance);
+    }
+
+    function listen() {
+      if (!Recognition()) return say("Voice needs Chrome or Edge. Type your answer instead.", "note");
+      turn = turnTaking.newTurn(turnTaking.silenceFromLink(location.search));
+      turnTaking.listen(turn);
+      hfEarlier = "";
+      box.value = "";
+      startSession();
+      clearInterval(hfTick);
+      hfTick = setInterval(() => {
+        if (turnTaking.due(turn, performance.now())) endTurn("silence");
+      }, 100);
+      hfButton.textContent = "Send now";
+      hfState.textContent = "Listening. Your answer is sent after a few seconds of silence.";
+    }
+
+    // One recognizer session. If the recognizer ends it by itself, a new one starts and keeps the words.
+    function startSession() {
+      const session = new (Recognition())();
+      session.lang = "en-US";
+      session.continuous = true;
+      session.interimResults = true;
+      session.processLocally = onDevice;
+      session.onresult = (event) => {
+        const current = Array.from(event.results, (result) => result[0].transcript).join("");
+        box.value = turnTaking.joinWords(hfEarlier, current);
+        turnTaking.heard(turn, box.value, performance.now());
+      };
+      session.onerror = (event) => {
+        if (!FATAL_ERRORS.includes(event.error)) return; // e.g. no-speech: the session ends and restarts
+        turn.state = "stopped";
+        clearInterval(hfTick);
+        say(`Voice error: ${event.error}. Type your answer and press Send.`, "note");
+        hfState.textContent = "";
+      };
+      session.onend = () => {
+        if (session !== hfRecognizer) return;
+        if (turn.state === "listening" && turn.restarts < 50) {
+          hfEarlier = box.value;
+          turnTaking.restarted(turn);
+          startSession();
+        } else if (turn.state === "ending") {
+          sendHandsFree(turn);
+        }
+      };
+      hfRecognizer = session;
+      session.start();
+    }
+
+    // Ends the turn: the recognizer stops, its last words arrive, then its end event sends the answer.
+    function endTurn(endedBy) {
+      if (!turnTaking.end(turn, endedBy)) return;
+      clearInterval(hfTick);
+      hfState.textContent = "Sending.";
+      hfRecognizer.stop();
+    }
+
+    // Sends the answer in the box; then speaks the reply and listens again, or ends the interview.
+    // `ended` is the turn that produced the answer; null when the answer was typed and sent again.
+    async function sendHandsFree(ended) {
+      const seq = nextSeq;
+      const text = box.value;
+      if (!text.trim()) return listen(); // nothing was said: listen again
+      const lastWordToSendMs = ended?.lastAt != null ? performance.now() - ended.lastAt : null;
+      hfButton.disabled = send.disabled = true;
+      try {
+        const result = await post(`/interviews/${interviewId}/answers`, { seq, text });
+        say(text.trim(), "participant");
+        say(result.agent.text, "agent");
+        box.value = "";
+        nextSeq = result.agent.seq + 1;
+        if (lastWordToSendMs !== null) {
+          postTiming(seq, "stt", lastWordToSendMs, { on_device: onDevice, ...turnTaking.summary(ended) });
+        }
+        const live = result.status === "live";
+        if (!live) answerForm.hidden = true;
+        handsFreeSpeak(result.agent.text, seq, live);
+      } catch (err) {
+        say(err.message + " Your answer is still in the box: press Send again without changing it.", "note");
+        hfState.textContent = "";
+      } finally {
+        hfButton.disabled = send.disabled = false;
+      }
+    }
+
+    // The Send button in hands-free: while listening it ends the turn; otherwise it sends the box.
+    function handsFreeSubmit() {
+      if (turn?.state === "listening") endTurn("button");
+      else sendHandsFree(null);
+    }
+
+    // The hands-free button: while listening, "Send now"; while speaking, "Stop the voice".
+    hfButton.addEventListener("click", () => {
+      if (turn?.state === "listening") return endTurn("button");
+      speechSynthesis.cancel();
+      hfOpenMicrophone?.();
     });
   </script>
 </body>

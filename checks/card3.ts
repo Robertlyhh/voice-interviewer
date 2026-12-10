@@ -1,5 +1,5 @@
 // Card 3 checks. Checks 1 and 3 need a person at a microphone, so this script reports them as
-// UNKNOWN; their results are recorded in reports/card3.md. It runs the automatic part of check 2,
+// UNKNOWN; their results are in the README's measured numbers. It runs the automatic part of check 2,
 // and one check for each fix from the Card 2 code review. Fake model, throwaway database
 // voice_interviewer_check, which this script drops and creates again.
 import assert from "node:assert/strict";
@@ -74,7 +74,7 @@ async function startInterview(): Promise<string> {
 }
 
 console.log("\n=== 1. You speak one sentence. The transcript shows and the reply is spoken");
-console.log("manual: needs a person at the microphone. Result recorded in reports/card3.md.");
+console.log("manual: needs a person at the microphone. The result is in the README's measured numbers.");
 results.push("UNKNOWN  1. You speak one sentence. The transcript shows and the reply is spoken (manual)");
 
 await check("2. agent_events holds the latency of each stage for that turn (automatic part: timings sent as the page sends them)", async () => {
@@ -96,7 +96,7 @@ await check("2. agent_events holds the latency of each stage for that turn (auto
 });
 
 console.log("\n=== 3. Say a name and a number. Record whether each was heard correctly");
-console.log("manual: needs a person at the microphone. Result recorded in reports/card3.md.");
+console.log("manual: needs a person at the microphone. The result is in the README's measured numbers.");
 results.push("UNKNOWN  3. Say a name and a number. Record whether each was heard correctly (manual)");
 
 await check("Fix A (code review, Card 2). The raw turns route is off in the real server", async () => {
