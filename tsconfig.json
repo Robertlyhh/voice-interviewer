@@ -16,6 +16,7 @@
   "include": [
     "src",
     "checks",
-    "bench"
+    "bench",
+    "stt"
   ]
 }

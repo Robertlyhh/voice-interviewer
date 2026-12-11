@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Speech-to-text recording</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    #phrase { font-size: 2rem; font-weight: 600; min-height: 3em; margin: 1rem 0; }
+    #state { font-size: 1.3rem; min-height: 1.6em; display: inline-block; padding: 0.2rem 0.6rem; }
+    #state.go { color: #fff; background: #1a7f37; }
+    #hold { font-size: 1.2rem; padding: 0.8rem 1.6rem; touch-action: none; user-select: none; }
+    .small { color: #555; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Speech-to-text recording</h1>
+  <p>First you stay quiet for a second and read 2 practice phrases. Then you read 20 phrases, 10 in English and
+    10 in Mandarin. For each one: hold the button (or the space bar), wait for <b>Read now</b>, read the phrase
+    as written, then let go. The page never shows what was recognized. If you misread a phrase, press
+    <b>Retake (I misread)</b> before you start the next one.</p>
+  <p>The recordings are saved on this computer only, in the project's <code>stt_local</code> folder. While you
+    read, the browser's speech recognition sends your voice to its speech service, as the interview page does.</p>
+  <p><button id="start">Start</button></p>
+  <p id="progress" class="small"></p>
+  <div id="phrase"></div>
+  <p id="state"></p>
+  <p><button id="hold" disabled>Hold to record</button> <button id="retake" disabled>Retake (I misread)</button></p>
+  <p id="message"></p>
+  <p class="small" id="browser"></p>
+
+  <script type="module">
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const $ = (id) => document.getElementById(id);
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const brands = navigator.userAgentData?.brands?.map((b) => `${b.brand} ${b.version}`).join(", ");
+    const browser = brands || navigator.userAgent;
+    $("browser").textContent = `Browser: ${browser}`;
+    const say = (text) => ($("message").textContent = text);
+    const state = (text, go = false) => { $("state").textContent = text; $("state").className = go ? "go" : ""; };
+
+    let config, run, stream, analyser;
+    let silence = 0; // the preflight's silence level
+    const onDevice = {}; // per recognizer language: what available() answered
+    const notAvailable = new Set(); // phrase languages ("en", "zh") whose recognizer could not run
+    const attempts = new Map(); // phrase id -> attempts so far, kept or not
+    let press = null; // set while an attempt waits for the button
+    let cancel = null; // set at the same time: a retake drops the attempt before it starts
+    let release = null; // set while an attempt records
+    let held = false; // whether the button or the space bar is down now
+
+    async function post(path, body) {
+      const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(`${path}: ${response.status} ${data.error ?? ""}`);
+      return data;
+    }
+    const send = (body) => post("/event", { run, ...body });
+
+    // The loudest 50 ms between start() and stop(), as a level from 0 to 1 (root mean square).
+    function levelMeter() {
+      const samples = new Float32Array(analyser.fftSize);
+      let peak = 0;
+      let timer = null;
+      const read = () => {
+        analyser.getFloatTimeDomainData(samples);
+        let sum = 0;
+        for (const s of samples) sum += s * s;
+        peak = Math.max(peak, Math.sqrt(sum / samples.length));
+      };
+      return { start() { peak = 0; read(); timer = setInterval(read, 50); }, stop() { clearInterval(timer); read(); return peak; } };
+    }
+    // The silence level: the loudest 50 ms of a quiet second.
+    async function measureSilence() {
+      const meter = levelMeter();
+      meter.start();
+      await wait(1000);
+      silence = meter.stop();
+    }
+    // The sound rule: the loudest moment must reach four times the silence level (a level of 0 never passes).
+    const loudEnough = (peak) => peak >= 4 * silence && peak > 0.001;
+
+    const toBase64 = (blob) => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+
+    // The button and the space bar start and end an attempt.
+    const pressed = () => { held = true; if (press) { const go = press; press = null; go(); } };
+    const released = () => { held = false; if (release) { const stop = release; release = null; stop(); } };
+    $("hold").addEventListener("pointerdown", (e) => { $("hold").setPointerCapture(e.pointerId); pressed(); });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) $("hold").addEventListener(type, released);
+    window.addEventListener("keydown", (e) => { if (e.code !== "Space") return; e.preventDefault(); if (!e.repeat && !$("hold").disabled) pressed(); });
+    window.addEventListener("keyup", (e) => { if (e.code !== "Space") return; e.preventDefault(); released(); });
+
+    // One attempt at a phrase. Resolves with { kept, response } or { void: reason, detail }.
+    async function attempt(phrase) {
+      const number = (attempts.get(phrase.id) ?? 0) + 1;
+      attempts.set(phrase.id, number);
+      const lang = config.recognizer_lang[phrase.lang];
+      const useRecognizer = !notAvailable.has(phrase.lang);
+      const processLocally = onDevice[lang] === "available"; // the interview page's choice
+      state("Hold the button or the space bar.");
+      $("hold").disabled = false;
+      const go = await new Promise((resolve) => { press = () => resolve(true); cancel = () => resolve(false); });
+      press = null;
+      cancel = null;
+      if (!go) { attempts.set(phrase.id, number - 1); $("hold").disabled = true; return { cancelled: true }; }
+      $("retake").disabled = true;
+      const pressedAt = performance.now();
+
+      const meter = levelMeter();
+      const chunks = [];
+      const recorder = new MediaRecorder(stream);
+      let releasedAt = null, readyAt = null, recorderMs = null, browserMs = null, text = "", error = null;
+      let recorderStarted = false, audioStarted = !useRecognizer, recognizerEnded = !useRecognizer, endedEarly = false;
+      let recognizer = null;
+      let settle;
+      const settled = new Promise((resolve) => (settle = resolve));
+      const check = () => { if (recorderMs !== null && recognizerEnded) settle(); };
+      const maybeReady = () => {
+        if (readyAt !== null || !recorderStarted || !audioStarted || releasedAt !== null) return;
+        readyAt = performance.now();
+        meter.start();
+        state("Read now", true);
+      };
+
+      recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      recorder.onstart = () => { recorderStarted = true; maybeReady(); };
+      recorder.onstop = () => { recorderMs = releasedAt === null ? 0 : performance.now() - releasedAt; check(); };
+      recorder.start();
+      if (useRecognizer) {
+        recognizer = new Recognition();
+        recognizer.lang = lang;
+        recognizer.continuous = true; // as the interview page: only the release ends the turn
+        recognizer.interimResults = true;
+        recognizer.processLocally = processLocally;
+        recognizer.onaudiostart = () => { audioStarted = true; maybeReady(); };
+        recognizer.onresult = (e) => { text = Array.from(e.results, (result) => result[0].transcript).join(""); };
+        recognizer.onerror = (e) => { error = e.error; };
+        recognizer.onend = () => {
+          recognizerEnded = true;
+          if (releasedAt === null) { endedEarly = true; releasedAt = performance.now(); if (recorder.state !== "inactive") recorder.stop(); released(); }
+          else browserMs = performance.now() - releasedAt;
+          check();
+        };
+        recognizer.start();
+      }
+      state("Wait...");
+      // A release that came before this line (a very short tap) counts at once.
+      await new Promise((resolve) => { release = resolve; if (!held) released(); });
+      $("hold").disabled = true;
+      if (releasedAt === null) {
+        releasedAt = performance.now();
+        if (readyAt === null) {
+          if (recognizer) recognizer.abort();
+          if (recorder.state !== "inactive") recorder.stop();
+        } else {
+          if (recognizer) recognizer.stop(); // the final result arrives, then the end event
+          if (recorder.state !== "inactive") recorder.stop();
+        }
+      }
+      const peak = readyAt === null ? 0 : meter.stop();
+      state("Saving...");
+      // A recognizer that never ends after the release is a recognizer void (after an early release, it is not).
+      const tooSlow = setTimeout(() => {
+        if (recognizerEnded) return;
+        if (readyAt !== null) { error = error ?? "no end within 10 s"; endedEarly = true; }
+        recognizerEnded = true;
+        recognizer?.abort();
+        check();
+      }, 10000);
+      await settled;
+      clearTimeout(tooSlow);
+
+      // An early end first; then an early release (whose stop makes the recognizer report "aborted"); then an error.
+      // Held 5 s or more without Read now because the recognizer never reported audio: a recognizer void, so a
+      // recognizer that never starts cannot hold up the run.
+      const noAudioStart = !endedEarly && readyAt === null && useRecognizer && !audioStarted && releasedAt - pressedAt >= 5000;
+      if (!endedEarly && readyAt === null && !noAudioStart) {
+        await send({ type: "void", phrase: phrase.id, attempt: number, reason: "early-release", detail: "released before Read now" });
+        return { void: "early-release" };
+      }
+      if (noAudioStart) error = "no audio start within 5 s";
+      if (endedEarly || noAudioStart || (error && error !== "no-speech")) {
+        const detail = error ?? "ended before the release";
+        await send({ type: "void", phrase: phrase.id, attempt: number, reason: "recognizer", detail: String(detail).slice(0, 80) });
+        if (error === "language-not-supported") notAvailable.add(phrase.lang);
+        return { void: "recognizer", detail };
+      }
+      if (!loudEnough(peak)) {
+        await send({ type: "void", phrase: phrase.id, attempt: number, reason: "sound", detail: `peak ${peak.toFixed(4)}, silence ${silence.toFixed(4)}` });
+        return { void: "sound" };
+      }
+      const audio = await toBase64(new Blob(chunks, { type: recorder.mimeType }));
+      const response = await send({
+        type: "take",
+        phrase: phrase.id,
+        attempt: number,
+        mime: recorder.mimeType,
+        audio,
+        recognizer: useRecognizer ? "used" : "not-available",
+        lang,
+        process_locally: useRecognizer && processLocally,
+        browser_text: useRecognizer ? text : null,
+        browser_ms: useRecognizer ? browserMs : null,
+        browser_error: useRecognizer && error === "no-speech" ? "no-speech" : null,
+        recorder_ms: recorderMs,
+        duration_ms: releasedAt - readyAt,
+        peak,
+        silence_level: silence,
+      });
+      return { kept: number, response };
+    }
+
+    // Repeats attempts until one is kept. Three recognizer voids in a row make the language "not available".
+    // Two sound voids in a row measure the silence level again, in case a noise set it too high.
+    async function record(phrase, maxAttempts = Infinity) {
+      let recognizerVoidsInARow = 0;
+      let soundVoidsInARow = 0;
+      for (let n = 0; n < maxAttempts; n++) {
+        const result = await attempt(phrase);
+        if (result.kept || result.cancelled) return result;
+        soundVoidsInARow = result.void === "sound" ? soundVoidsInARow + 1 : 0;
+        if (soundVoidsInARow === 2) {
+          soundVoidsInARow = 0;
+          state("Stay quiet for a second: measuring the room again...");
+          await measureSilence();
+        }
+        if (result.void === "recognizer") {
+          recognizerVoidsInARow += 1;
+          if (recognizerVoidsInARow >= 3) notAvailable.add(phrase.lang);
+          say(notAvailable.has(phrase.lang)
+            ? "The browser's recognizer could not run for this language. The rest of it is recorded without the recognizer, for Whisper."
+            : `The recognizer stopped early (${result.detail}). Hold the button and read the phrase again.`);
+        } else {
+          recognizerVoidsInARow = 0;
+          say(result.void === "sound"
+            ? "That recording was too quiet. Hold the button and read the phrase again."
+            : "Hold the button until Read now appears, then read the phrase.");
+        }
+      }
+      return null;
+    }
+
+    function show(phrase, progress) {
+      $("phrase").lang = phrase.lang === "zh" ? "zh-CN" : "en";
+      $("phrase").textContent = phrase.text;
+      $("progress").textContent = progress;
+    }
+
+    // The preflight: one second of silence, then the two practice phrases. The English one must give at
+    // least 3 of its 5 words to the recognizer. Returns true when it passes.
+    async function preflight(round) {
+      $("phrase").textContent = "";
+      $("progress").textContent = `Preflight, round ${round} of 2`;
+      state("Stay quiet for a second...");
+      await measureSilence();
+      const counts = [];
+      let passed = true;
+      for (const [i, phrase] of config.practice.entries()) {
+        show(phrase, `Preflight, round ${round} of 2: practice phrase ${i + 1} of 2`);
+        const result = await record(phrase, 3);
+        if (!result) { passed = false; counts.push(`${phrase.lang === "en" ? "English" : "Mandarin"}: no usable recording in 3 attempts`); continue; }
+        const practice = result.response.practice;
+        if (!practice) { counts.push(`${phrase.lang === "en" ? "English" : "Mandarin"}: recorded without the recognizer`); if (phrase.lang === "en") passed = false; continue; }
+        counts.push(`${phrase.lang === "en" ? "English" : "Mandarin"}: the recognizer got ${practice.heard} of ${practice.of} ${phrase.lang === "en" ? "words" : "characters"}`);
+        if (practice.enough === false) passed = false;
+      }
+      say(`Practice: ${counts.join("; ")}.`);
+      return passed;
+    }
+
+    async function main() {
+      $("start").disabled = true;
+      if (!Recognition || !window.MediaRecorder) return say("This page needs Chrome: it uses the browser's speech recognition and recorder.");
+      const context = new AudioContext(); // made at the click, before any wait, so the browser lets it run
+      config = await (await fetch("/phrases")).json();
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        return say(`The microphone could not be opened (${err.name}). Allow it and reload the page.`);
+      }
+      analyser = context.createAnalyser();
+      analyser.fftSize = 2048;
+      context.createMediaStreamSource(stream).connect(analyser);
+      if (context.state !== "running") await context.resume().catch(() => {});
+      if (context.state !== "running") return say(`The page cannot measure sound (audio: ${context.state}). Reload the page and press Start again.`);
+      for (const lang of Object.values(config.recognizer_lang)) {
+        try { onDevice[lang] = (await Recognition.available?.({ langs: [lang], processLocally: true })) ?? null; } catch { onDevice[lang] = null; }
+      }
+      ({ run } = await post("/run", { browser, on_device: { en: onDevice["en-US"] ?? null, zh: onDevice["zh-CN"] ?? null } }));
+
+      let ok = await preflight(1);
+      if (!ok) {
+        say(`${$("message").textContent} Once more.`);
+        await wait(1500);
+        ok = await preflight(2);
+      }
+      if (!ok) {
+        $("phrase").textContent = "";
+        state("Stop here, and tell the builder: the preflight failed twice.");
+        return;
+      }
+      await wait(1500);
+      say("");
+
+      const total = config.phrases.length;
+      let i = 0;
+      let last = null; // the last kept take, which "Retake (I misread)" replaces
+      $("retake").onclick = async () => {
+        if (!last || !cancel) return;
+        $("retake").disabled = true;
+        const back = last;
+        last = null;
+        i = back.index; // set first: the main loop reads it when the dropped attempt returns
+        cancel();
+        await send({ type: "retake", phrase: back.phrase.id, attempt: back.attempt });
+        say("Retake: read the same phrase again.");
+      };
+      for (;;) {
+        while (i < total) {
+          const index = i;
+          const phrase = config.phrases[index];
+          show(phrase, `Phrase ${index + 1} of ${total} (${phrase.lang === "en" ? "English" : "Mandarin"})`);
+          const result = await record(phrase);
+          if (result.cancelled) continue;
+          last = { phrase, attempt: result.kept, index };
+          i = index + 1;
+          say(i < total ? "Saved. Next phrase." : "Saved.");
+          $("retake").disabled = false;
+        }
+        // All recorded: one more press finishes, so the last phrase can still be retaken.
+        $("phrase").textContent = "";
+        state(`All ${total} recorded. Hold the button (or the space bar) once more to finish.`);
+        $("hold").disabled = false;
+        const finish = await new Promise((resolve) => { press = () => resolve(true); cancel = () => resolve(false); });
+        press = null;
+        cancel = null;
+        $("hold").disabled = true;
+        if (finish) break;
+      }
+      await send({ type: "done" });
+      $("phrase").textContent = "";
+      $("progress").textContent = "";
+      $("retake").disabled = true;
+      state(`${total} of ${total} saved. You can close this page.`);
+    }
+
+    $("start").addEventListener("click", () => main().catch((err) => { say(`Stopped: ${err.message}. Tell the builder.`); state(""); }));
+  </script>
+</body>
+</html>

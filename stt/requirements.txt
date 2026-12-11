@@ -1,0 +1,30 @@
+# Card 9b-2: Whisper through faster-whisper, for the speech-to-text comparison. Every version pinned, as
+# named in the card's plan (checked on PyPI on 2026-12-10). Installed only into stt_local/venv,
+# with pip's cache off: see stt/whisper_run.py.
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+numpy==2.5.5
+pyyaml==6.0.4
+huggingface-hub==2.7.0
+click==8.5.1
+filelock==4.4.2
+fsspec==2026.9.0
+hf-xet==1.8.2
+httpx2==2.18.1
+anyio==4.16.0
+idna==3.21
+typing-extensions==4.16.0
+httpcore2==2.18.1
+h11==0.16.0
+truststore==0.10.5
+packaging==26.4
+tqdm==4.70.1
+colorama==0.4.6
+tokenizers==0.23.3
+onnxruntime==1.32.0
+flatbuffers==25.12.19
+protobuf==7.37.0
+# av: 19.0.2 was named in the plan, but 19.0.0 removed the open() argument faster-whisper 1.2.1 uses
+# (metadata_errors), so the smoke test failed with it. 16.1.0 is the newest earlier release with a
+# Windows wheel for Python 3.12 (same package, same BSD-3-Clause licence).
+av==16.1.0

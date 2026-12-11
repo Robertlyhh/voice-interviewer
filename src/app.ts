@@ -47,7 +47,7 @@ const NewTiming = z.object({
   kind: z.enum(["stt", "tts"]),
   latency_ms: z.number().int().min(0).max(120_000),
   on_device: z.boolean().optional(), // stt only: whether the browser recognised speech on the device
-  // Hands-free answers only (Card 8a). Push-to-talk timings send none of these.
+  // Hands-free answers send these (Card 8a). Push-to-talk answers send only `restarts` (Card 10).
   mode: z.literal("hands-free").optional(),
   ended_by: z.enum(["silence", "button"]).optional(), // stt: what ended the turn
   silence_ms: z.number().int().min(0).max(10_000).optional(), // stt: the silence wait used

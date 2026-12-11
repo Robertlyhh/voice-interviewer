@@ -9,7 +9,7 @@
     "seed": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/seed.ts",
     "start": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/server.ts",
     "typecheck": "tsc",
-    "check": "npm run typecheck && npm run check:card1 && npm run check:card2 && npm run check:card3 && npm run check:card4 && npm run check:card5a && npm run check:card5b && npm run check:card7a && npm run check:card8a && npm run check:card8b1",
+    "check": "npm run typecheck && npm run check:card1 && npm run check:card2 && npm run check:card3 && npm run check:card4 && npm run check:card5a && npm run check:card5b && npm run check:card7a && npm run check:card8a && npm run check:card8b1 && npm run check:card9a && npm run check:card9b1 && npm run check:card9b2 && npm run check:card10 && npm run check:card11",
     "check:card1": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card1.ts",
     "check:card2": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card2.ts",
     "check:card3": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card3.ts",
@@ -20,7 +20,14 @@
     "bench": "node --experimental-strip-types --disable-warning=ExperimentalWarning bench/latency.ts --real",
     "bench:fake": "node --experimental-strip-types --disable-warning=ExperimentalWarning bench/latency.ts --fake --rounds 2",
     "check:card8a": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card8a.ts",
-    "check:card8b1": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card8b1.ts"
+    "check:card8b1": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card8b1.ts",
+    "check:card9a": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card9a.ts",
+    "stt:record": "node --experimental-strip-types --disable-warning=ExperimentalWarning stt/record_server.ts",
+    "check:card9b1": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card9b1.ts",
+    "stt:score": "node --experimental-strip-types --disable-warning=ExperimentalWarning stt/score.ts",
+    "check:card9b2": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card9b2.ts",
+    "check:card10": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card10.ts",
+    "check:card11": "node --experimental-strip-types --disable-warning=ExperimentalWarning checks/card11.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
@@ -31,6 +38,7 @@
   "devDependencies": {
     "@types/node": "^22.20.5",
     "@types/pg": "^8.23.1",
+    "opencc-js": "1.4.2",
     "typescript": "^7.0.2"
   }
 }

@@ -1,0 +1,3 @@
+# Card 9b-2, the GPU row only: NVIDIA's cuDNN 9 for CUDA 12 (NVIDIA's own licence, not open source).
+# cuBLAS 12 comes from the CUDA 12.6 toolkit already on this computer.
+nvidia-cudnn-cu12==9.29.0.40

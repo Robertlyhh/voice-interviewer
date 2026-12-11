@@ -137,3 +137,28 @@ export function qualifies(results, setup) {
       && over.pageWords <= TALK_OVER.maxPageWords;
   });
 }
+
+// ---- Push to talk: a session that ends while the button is held (Card 10) ----
+// While the button is held, the browser can end a recognizer session by itself: after an error it
+// reports, or for reasons it does not report. The page then starts a new session and keeps the
+// words, as hands-free does, unless the error means voice cannot go on, or the answer has already
+// had MAX_RESTARTS new sessions. After the release, the answer is sent once.
+
+// Errors after which a new session would fail too: hands-free's list (FATAL_ERRORS in
+// public/index.html), which a check compares with this one.
+export const VOICE_STOPPING_ERRORS = ["not-allowed", "service-not-allowed", "audio-capture", "network", "language-not-supported"];
+
+// New sessions allowed in one answer: hands-free's cap.
+export const MAX_RESTARTS = 50;
+
+// What the page does when a push-to-talk session ends:
+// - "send": the button was released, so the answer is sent once, if anything was heard;
+// - "restart": the button is still held, so a new session starts and the words are kept;
+// - "stop": voice cannot go on; the words stay in the box, and nothing is sent by itself.
+// `held`: the button is still down. `error`: the session's last error, or null.
+// `restarts`: the new sessions this answer has had so far.
+export function pushToTalkAfterEnd({ held, error, restarts }) {
+  if (!held) return "send";
+  if (VOICE_STOPPING_ERRORS.includes(error) || restarts >= MAX_RESTARTS) return "stop";
+  return "restart";
+}

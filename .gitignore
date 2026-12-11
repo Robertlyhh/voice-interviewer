@@ -10,3 +10,7 @@ tmp/
 
 # The code-only copy that is pushed to GitHub (built from this repository). Never committed here.
 publish/
+
+# Card 9: recordings, transcripts, the Python environment and the speech model. Never committed.
+stt_local/
+__pycache__/

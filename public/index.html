@@ -97,6 +97,12 @@
     let recognizer = null;
     let releasedAt = null; // when the button was released: the end of the participant's turn
     let onDevice = false;
+    // Card 10: a session that the browser ends while the button is still held is followed by a new
+    // one, and the words are kept. The rule is in public/turn_taking.js, beside hands-free's.
+    let rules = null;
+    const rulesLoaded = import("/turn_taking.js").then((module) => (rules = module));
+    let earlier = ""; // the words of this answer's earlier sessions
+    let restarts = 0; // the new sessions this answer has had
 
     // Uses on-device recognition only when the browser says it is ready for English.
     async function checkOnDevice() {
@@ -115,26 +121,55 @@
 
     function startTalking() {
       speechSynthesis.cancel(); // pressing the button stops the reply being spoken
-      const SpeechRecognition = Recognition();
-      if (!SpeechRecognition) return say("Voice needs Chrome or Edge. Type your answer instead.", "note");
-      recognizer = new SpeechRecognition();
-      recognizer.lang = "en-US";
-      recognizer.continuous = true; // keep listening through pauses: only the release ends the turn
-      recognizer.interimResults = true; // show the words while they are recognised
-      recognizer.processLocally = onDevice;
+      if (!Recognition()) return say("Voice needs Chrome or Edge. Type your answer instead.", "note");
       releasedAt = null;
       box.value = "";
-      recognizer.onresult = (event) => {
-        box.value = Array.from(event.results, (result) => result[0].transcript).join("");
-      };
-      recognizer.onerror = (event) => say(`Voice error: ${event.error}. You can type your answer instead.`, "note");
-      recognizer.onend = () => {
-        if (releasedAt === null) return; // stopped before the release (an error): nothing to send
-        const sttMs = performance.now() - releasedAt; // release to final transcript
-        if (box.value.trim()) sendAnswer({ sttMs, onDevice });
-      };
-      recognizer.start();
+      earlier = "";
+      restarts = 0;
+      startPushToTalkSession();
       talk.textContent = "Listening... release to send";
+    }
+
+    // One recognizer session of the answer being spoken. Events from an older session are ignored.
+    function startPushToTalkSession() {
+      const session = new (Recognition())();
+      session.lang = "en-US";
+      session.continuous = true; // keep listening through pauses: only the release ends the turn
+      session.interimResults = true; // show the words while they are recognised
+      session.processLocally = onDevice;
+      let error = null; // the session's last error: its end event decides what follows
+      session.onresult = (event) => {
+        if (session !== recognizer) return;
+        const current = Array.from(event.results, (result) => result[0].transcript).join("");
+        box.value = earlier ? rules.joinWords(earlier, current) : current;
+      };
+      session.onerror = (event) => {
+        if (session === recognizer) error = event.error;
+      };
+      session.onend = async () => {
+        const endedAt = performance.now();
+        await rulesLoaded;
+        if (session !== recognizer) return;
+        const next = rules.pushToTalkAfterEnd({ held: releasedAt === null, error, restarts });
+        if (next === "restart") {
+          earlier = box.value;
+          restarts += 1;
+          return startPushToTalkSession();
+        }
+        if (next === "stop") {
+          recognizer = null; // so the release does nothing: the answer waits in the box
+          talk.textContent = "Hold to talk";
+          const why = rules.VOICE_STOPPING_ERRORS.includes(error) ? error : `the recognizer stopped ${restarts} times`;
+          const what = box.value.trim() ? "What was heard is in the box: add to it if you like, and press Send." : "You can type your answer instead.";
+          return say(`Voice error: ${why}. ${what}`, "note");
+        }
+        // "send": the button was released. An error is shown as before Card 10.
+        if (error) say(`Voice error: ${error}. You can type your answer instead.`, "note");
+        const sttMs = endedAt - releasedAt; // release to final transcript
+        if (box.value.trim()) sendAnswer({ sttMs, onDevice, restarts });
+      };
+      recognizer = session;
+      session.start();
     }
 
     function stopTalking() {
@@ -144,9 +179,15 @@
       talk.textContent = "Hold to talk";
     }
 
-    talk.addEventListener("pointerdown", startTalking);
-    talk.addEventListener("pointerup", stopTalking);
-    talk.addEventListener("pointerleave", stopTalking);
+    // Card 11: the button keeps the pointer while it is held, so sliding off the button does not end the
+    // turn; letting go does, wherever the pointer is (as on the recording page, stt/record.html).
+    talk.addEventListener("pointerdown", (event) => {
+      try {
+        talk.setPointerCapture(event.pointerId);
+      } catch {} // a failed capture must not stop the turn from starting
+      startTalking();
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) talk.addEventListener(type, stopTalking);
 
     // ---- The interview ----
 
@@ -193,7 +234,7 @@
         say(result.agent.text, "agent");
         box.value = "";
         nextSeq = result.agent.seq + 1;
-        if (spoken) postTiming(seq, "stt", spoken.sttMs, { on_device: spoken.onDevice });
+        if (spoken) postTiming(seq, "stt", spoken.sttMs, { on_device: spoken.onDevice, restarts: spoken.restarts });
         speak(result.agent.text, seq);
         if (result.status !== "live") answerForm.hidden = true;
       } catch (err) {
